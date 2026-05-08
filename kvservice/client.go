@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/rpc"
 	"sysmonitor"
+	"time"
 )
 
 // import "time"
@@ -26,7 +27,7 @@ func MakeKVClient(monitorServer string) *KVClient {
 
 	// ToDo: Generate a random id for the client.
 	// ==================================
-
+	client.id = fmt.Sprintf("%d", nrand())
 	//====================================
 
 	return client
@@ -76,7 +77,45 @@ func (client *KVClient) updateView() {
 func (client *KVClient) Get(key string) string {
 
 	// Your code here.
-	return "??"
+	args := &GetArgs{
+		Key: key,
+		ClientId: client.id,
+		ReqId: nrand(),
+	}
+
+	reply := &GetReply{}
+
+	for {
+
+		if client.view.Primary == "" {
+			client.updateView()
+		}
+
+		//send to primmary
+		ok := call(client.view.Primary, "KVServer.Get", args, reply)
+
+		//3 cases
+
+		if !ok{
+			client.updateView()
+			time.Sleep(sysmonitor.PingInterval)
+			continue
+		}
+
+		if reply.Err == ErrWrongServer {
+			client.updateView()
+			time.Sleep(sysmonitor.PingInterval)
+			continue
+		}
+
+		if reply.Err == OK {
+			return reply.Value
+		}
+
+		if reply.Err == ErrNoKey {
+			return ""
+		}	
+	}
 }
 
 // This should tell the primary to update key's value through an RPC call.
@@ -85,7 +124,42 @@ func (client *KVClient) Get(key string) string {
 func (client *KVClient) PutAux(key string, value string, dohash bool) string {
 
 	// Your code here.
-	return "??"
+
+	args := &PutArgs{
+		Key: key,
+		Value: value,
+		DoHash: dohash,
+		ClientId: client.id,
+		ReqId: nrand(),
+	}
+
+	reply := &PutReply{}
+
+	for {
+
+		if client.view.Primary == "" {
+			client.updateView()
+		}
+
+		ok := call(client.view.Primary, "KVServer.Put", args, reply)
+
+		if !ok {
+			client.updateView()
+			time.Sleep(sysmonitor.PingInterval)
+			continue
+		}
+
+		if reply.Err == ErrWrongServer {
+			client.updateView()
+			time.Sleep(sysmonitor.PingInterval)
+			continue
+		}
+
+		//success
+		if reply.Err == OK {
+			return reply.PreviousValue
+		}
+	}
 }
 
 // Both put and puthash rely on the auxiliary method PutAux. No modifications needed below.
