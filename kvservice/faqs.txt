@@ -1,0 +1,160 @@
+
+
+
+
+
+
+
+Ahmed Kosba
+5/3 1:45 AM
+1. What is the weight of this assignment?
+
+In this course, I usually set the weight of assignments adaptively for each student. For example, if this is the assignment you scored lowest in and you did well in Asg 2 and Asg 3, it will not get a weight like Asg 2 or Asg 3. Expected minimum weight is around 4~4.5%.
+
+Just do your best, and do not worry much about the scores. The purpose is to learn.
+
+ 
+
+2. Do we have to use an Ubuntu VM specifically?
+
+No. This was suggested as an example. You may use any other Linux-based environment that allows you to compile and run the given code.
+
+ 
+
+3. What is the running time of the given tests?
+
+The tests this time take a longer time than usual. I recall that my implementation takes about 110 seconds. I will get accurate stats later.
+
+ 
+
+4. Shall we aim to provide as much concurrency as possible (use optimal locking), or shall we just focus on safety?
+
+Safety has higher priority here than performance. Please focus on safety first, and if the tests take significantly more time than expected, we can inspect your locking.
+
+ 
+
+5. Do we have to store any state to persistent storage/disk to survive failures?
+
+No. As mentioned in the assignment, if there is a time at which no server of the system is currently alive, there will be no way to work consistently later, as the data has been lost, so no need to worry about persistence in this assignment.
+
+In practice, the situation is different of course.
+
+ 
+
+6. Do we have to handle more than one backup?
+
+No. You only sync with one backup, if any.
+
+ 
+
+7. How can we detect duplicate requests?
+
+You will need to add an ID in the request structs. Don't just match by key and value. Please review the end of lecture 2 to see why this is wrong.
+
+ 
+
+8. What should the Put() operation do when it cannot forward the operation successfully to the available backup? 
+
+You can return an error to the client in that case, and the client can retry after updating its view.
+
+If you choose to keep trying in Put(), note that this could lead to problems, because the view could change while you are retrying. Also, if you are using locks here, this could prevent the primary from updating its view if tick() waits on the same lock.
+
+Ahmed Kosba
+Tuesday 12:42 AM
+9. Should get operations be forwarded to the backup?
+
+Yes. In this assignment, this can help the primary know if a change has taken place (e.g., if someone else became primary or the backup changed). While not required, you may use this as well as a sanity check by verifying that the value stored in the backup is the same as the primary. This can help if you have other tests failing.
+
+ 
+
+10. What does "You can assume that each key/value client has only one outstanding Put or Get." mean?
+
+This means that any client will not send another put or get until the previous call from that client returns.
+
+See for example the TestAtMostOnce test, there is one client who sends PutHash to an unreliable server. As you see, it does not go to the next iteration and send the next request till the previous one returns.
+
+In each PutHash call, you will keep trying to send the same PutHash till you get an answer. This is why we need to protect against duplicates.
+
+ 
+
+
+ 
+
+However, as written in the assignment, note that you could have multiple clients that are concurrently sending requests to your server. See TestConcurrentSameUnreliable for example. Here we are having multiple concurrent clients sending put operations to the server, but each client does not send requests concurrently.
+
+ 
+
+
+Hint: This means that you will do caching per client, but for each client, it will be enough to cache the answer of one request.
+
+ 
+
+As for what the functions return in case of duplicates:
+
+PutHash() should return the previously returned reply. 
+Put() does not return a reply, so no need to do anything if it is a duplicate.
+For get(), it is up to you. I do not think that the existing tests require you to return the same reply you returned if a previously-observed get request is received, so I recommend protecting against PutHash()/Put() duplicates first. 
+Ahmed Kosba
+Saturday 6:36 AM
+11. What are possible reasons for failures in tests with unreliable scenarios?
+
+Here are some points to check:
+
+If you are forwarding put operations to the backup, so that the backup can apply it (i.e., replicated state m/c approach), make sure to check for duplicates on the backup side.  Checking for duplicates on the primary side only is not correct, because the primary may forward duplicate requests to a backup (without having an idea that this was applied before at the backup -- Think when this could happen if communication is unreliable.). 
+Alternatively, if you use a state transfer approach, i.e., the primary forwards the updated records to the backup, you won't need to explicitly check for duplicates at the backup side (but the transferred state should include the information you use to check for duplicates).
+Make sure to think carefully about the position of each action. For example, if you have a map that stores the seen requests, you should think carefully "when should this map be updated on the primary side?" If you update it very early before contacting backup, and the backup sync fails for any reason, then you have marked the operation to be done, while it has not been applied at the primary.
+12. ConcurrentSameUnreliable does not always pass, although synchronization and all duplicate checks are implemented. What could be wrong?
+
+Depending on your implementation, you might need to add additional logic to make sure that the backup and primary apply operations in the same order. The following answer is relevant if you use a replicated state machine approach, not a state transfer approach.
+
+ 
+
+See this scenario, where two clients concurrently are sending put operations:
+
+ 
+
+
+
+ 
+
+As indicated above, the problem is that the primary and backup applied the put operations in a different order.
+
+How to ensure applying the operations in the same order?
+
+Here is one suggestion that won't take a lot to implement, but will need changes in multiple places.
+The server maintains: lastAppliedSequenceNumber and currentSequenceNumber.  
+The primary assign an order (sequence number) to each operation id (maintained in a map).  CurrentSequenceNumber is incremented whenever a new operation is seen, and the primary assigns currentSequenceNumber to the operation. 
+An operation won't be executed on the primary or the backup unless its sequence number is lastAppliedSequenceNumber + 1.
+This means that the primary will reject a put operation if a put operation with a smaller sequence number has not been applied yet.
+Of course, this is not ideal because in real life a client may fail, or may not retry send its operation, but this is not the case for the assignment.  (In practice, we could so some caching of pending operations at the primary side or something instead of relying on the client) 
+If you use any of the above ideas, make sure to include them when a primary with backup.
+Using a state transfer approach where you are sending the impact of put to the backup (not the put itself) could help with avoiding the above using simpler logic.
+------------------------------------------------------------------
+
+13. How to implement the state transfer approach without transferring the whole map during each put() or puthash()?
+
+You can apply the state transfer approach without having to transfer the whole map in each put() or putHash()
+
+For example, assume a primary received a PutHash() operation, the primary can act as follows:
+
+Get the existing value from its map (call it oldvalue)
+Hash the concatenation of oldValue and the given client's value (as described in the assignment). Call this the newValue.
+If there is a backup, do not update the primary's map yet. Just forward: the key and the newValue, in addition to the operation id and oldValue to the backup. The backup can apply the change to its map, store the operation id and oldValue as needed to detect duplicate requests later, and return a confirmation to the primary.
+Once the primary receives a confirmation from backup, it can apply the changes to its local maps, and respond positively to the client.
+You can map the above to the case of put() as well.
+
+Last read
+Ahmed Kosba
+Yesterday 1:30 PM
+14. Tests fail in case of high counts.
+
+Note that the failure could take place due to having a timeout that is usually 10 mins by default. You can distinguish that this is the reason based on the printed time information. You can search for how to increase the timeout value.
+
+ 
+
+15. Is locking needed? 
+
+Note that tick() runs concurrently. You can inspect the code to see that it runs in a separate thread. You should think what will happen in case you are executing code in tick() and in put handling for example. There will likely be issues, and therefore, you can think about adding locks as needed.
+
+I already hinted that safety should be higher priority. See FAQ #4.
+

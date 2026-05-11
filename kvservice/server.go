@@ -7,11 +7,11 @@ import (
 	"net"
 	"net/rpc"
 	"os"
+	"strconv"
 	"sync"
 	"syscall"
 	"sysmonitor"
 	"time"
-	"strconv"
 )
 
 // Debugging
@@ -35,8 +35,8 @@ type KVServer struct {
 	finish      chan interface{}
 
 	// Add your declarations here.
-	db map[string]string
-	mu sync.Mutex
+	db         map[string]string
+	mu         sync.Mutex
 	ClientReqs map[string]StoredReply
 }
 
@@ -59,11 +59,28 @@ func (server *KVServer) Put(args *PutArgs, reply *PutReply) error {
 		return nil
 	}
 
-	//before client send to backup
-	if server.view.Backup != "" {
-		ptb_args := &SendPutArgs{Key: args.Key, Value: args.Value, DoHash: args.DoHash, ClientId: args.ClientId, ReqId: args.ReqId}
-		ptb_reply := &SendPutReply{}
+	//compute result then forward ->> backup
+	var cValue string
+	var pValue string
+	if args.DoHash {
+		pValue = server.db[args.Key]
+		hash_output := hash(pValue + args.Value)
+		cValue = strconv.Itoa(int(hash_output))
+	} else {
+		cValue = args.Value
+	}
 
+	if server.view.Backup != "" {
+		ptb_args := &SendPutArgs{
+			Key:           args.Key,
+			Value:         args.Value,
+			DoHash:        args.DoHash,
+			ClientId:      args.ClientId,
+			ReqId:         args.ReqId,
+			CompValue: 	cValue,
+			PrevValue: 	pValue,
+		}
+		ptb_reply := &SendPutReply{}
 		ok := call(server.view.Backup, "KVServer.SendPut", ptb_args, ptb_reply)
 		if !ok || ptb_reply.Err != OK {
 			reply.Err = ErrWrongServer
@@ -71,26 +88,19 @@ func (server *KVServer) Put(args *PutArgs, reply *PutReply) error {
 		}
 	}
 
-	//update locally after backup updated
-	if args.DoHash {
-		old := server.db[args.Key]
+	//update locally after backup 
+	server.db[args.Key] = cValue
+	reply.PreviousValue = pValue
+	reply.Err = OK
 
-		hash_output := hash(old + args.Value)
-		new := strconv.Itoa(int(hash_output))
-
-		reply.PreviousValue = old
-		reply.Err = OK
-		server.db[args.Key] = new
-	} else {
-		server.db[args.Key] = args.Value
-		reply.Err = OK
-	}
-
-	// store in CLientReqs map for duplicate request handling
-	server.ClientReqs[args.ClientId] = StoredReply{ReqId: args.ReqId, PreviousValue: reply.PreviousValue, Err: reply.Err}
+	// storei in CLientReqs map for duplicate request handling
+	server.ClientReqs[args.ClientId] = StoredReply{
+		ReqId:         args.ReqId,
+		PreviousValue: reply.PreviousValue,
+		Err:           reply.Err,
+}
 	return nil
 }
-
 
 func (server *KVServer) Get(args *GetArgs, reply *GetReply) error {
 	// Your code here.
@@ -142,6 +152,11 @@ func (server *KVServer) SendPut(args *SendPutArgs, reply *SendPutReply) error {
 	server.mu.Lock()
 	defer server.mu.Unlock()
 
+	if server.id != server.view.Backup {
+		reply.Err = ErrWrongServer
+		return nil
+	}
+
 	result := server.ClientReqs[args.ClientId]
 	if result.ReqId == args.ReqId { //duplicate
 		reply.Err = result.Err
@@ -149,15 +164,8 @@ func (server *KVServer) SendPut(args *SendPutArgs, reply *SendPutReply) error {
 		return nil
 	}
 
-	if args.DoHash {
-		old := server.db[args.Key]
-		hash_output := hash(old + args.Value)
-		new := strconv.Itoa(int(hash_output))
-		reply.PreviousValue = old
-		server.db[args.Key] = new
-	} else {
-		server.db[args.Key] = args.Value
-	}
+	server.db[args.Key] = args.CompValue
+	reply.PreviousValue = args.PrevValue
 	reply.Err = OK
 
 	server.ClientReqs[args.ClientId] = StoredReply{ReqId: args.ReqId, PreviousValue: reply.PreviousValue, Err: reply.Err}
@@ -167,6 +175,11 @@ func (server *KVServer) SendPut(args *SendPutArgs, reply *SendPutReply) error {
 func (server *KVServer) SendGet(args *SendGetArgs, reply *SendGetReply) error {
 	server.mu.Lock()
 	defer server.mu.Unlock()
+
+	if server.id != server.view.Backup {
+		reply.Err = ErrWrongServer
+		return nil
+	}
 
 	result := server.ClientReqs[args.ClientId]
 	if result.ReqId == args.ReqId { //duplicate
@@ -193,7 +206,7 @@ func (server *KVServer) Sync(args *SyncDBArgs, reply *SyncDBReply) error {
 
 	server.db = make(map[string]string)
 	for key, value := range args.DB { //copy
-		server.db[key] = value  
+		server.db[key] = value
 	}
 
 	server.ClientReqs = make(map[string]StoredReply)
@@ -206,9 +219,6 @@ func (server *KVServer) Sync(args *SyncDBArgs, reply *SyncDBReply) error {
 
 //=========================================================================================
 
-
-
-
 // ping the view server periodically.
 func (server *KVServer) tick() {
 
@@ -216,10 +226,10 @@ func (server *KVServer) tick() {
 	view, err := server.monitorClnt.Ping(server.view.Viewnum)
 
 	// Your code here.
-	if err!= nil {
+	if err != nil {
 		fmt.Printf("ping: %v\n", err)
 		return
-}
+	}
 
 	server.mu.Lock()
 	defer server.mu.Unlock()
@@ -228,7 +238,10 @@ func (server *KVServer) tick() {
 		// If primary and there is a new backup, send state to the new backup
 		args := &SyncDBArgs{DB: server.db, ClientReqs: server.ClientReqs}
 		reply := &SyncDBReply{}
-		call(view.Backup, "KVServer.Sync", args, reply)
+		ok := call(view.Backup, "KVServer.Sync", args, reply)
+		if !ok || reply.Err != OK {
+			return
+		}
 	}
 
 	server.view = view

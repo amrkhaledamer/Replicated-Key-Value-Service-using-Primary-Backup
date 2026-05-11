@@ -51,6 +51,8 @@ type SendPutArgs struct {
 	DoHash bool 
 	ClientId string
 	ReqId int64
+	CompValue string 
+	PrevValue string
 }
 
 type SendPutReply struct {

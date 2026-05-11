@@ -1,0 +1,174 @@
+Assignment 4: Replicated Key/Value Service using Primary/Backup  
+Deadline: Sunday, May 10th, 11:59 PM 
+In this assignment, you'll develop a key/value service, and make it somewhat fault-tolerant using 
+a simple primary/backup replication technique.The implementation in this assignment will not be 
+completely fault-tolerant and may not accurately match a practical protocol, but it will introduce 
+you to the problems that you could face while building such service.  
+Basic Functionality 
+The service maintains a map of key/value pairs (both of type String) and supports three types of 
+operations: - - - 
+Get(key): This should return the latest value corresponding to the given key. If the key 
+does not exist, an empty string “” is expected. 
+Put(key, value): This should set the value of the given key. 
+PutHash(key, value):  
+This updates the value of the provided key to be: hash(oldValue, value), and returns 
+oldValue, where oldValue is the value corresponding to key before doing the update. 
+This operation is mainly used for testing aspects in your implementation.  
+Clients send requests to the primary key/value server, and keep trying till their request gets a 
+response. 
+Code Structure 
+The provided starting code has three packages: - 
+sysmonitor: This package has the code of the monitoring service. This has already 
+been implemented. - - 
+kvservice: This has the go files for the key/value server and client. This is where you will 
+add your code. You can also add your code to common.go. 
+main: This has an example_scenario.go file that illustrates an example of how the 
+different components in the system work together. Reading this file in advance could 
+give you an idea about how the different components of your implementation work 
+together and the basic functionality expected. 
+Acknowledgement. This assignment is an adapted version of an assignment used in MIT 
+6.824 and Princeton COS418 distributed systems courses. 
+The Monitoring Service 
+To avoid the split-brain problem, the key/value clients and servers rely on the simple monitoring 
+service implemented in the sysmonitor package. The monitoring service monitors which servers 
+are available, and provides a “view” that shows which server is the primary and which server is 
+the backup (if any).  Both key/value clients and servers use the monitoring service to identify the 
+primary and backup servers. For example, key/value clients send requests only to the primary 
+key/value server, and a key/value server responds to clients only when it is the primary. 
+Initially, the view provided by the monitoring service is empty, and it gets updated based on the 
+detected presence and absence of key/value servers. The views also have additional 
+numbering information that is used by the service, but you will not need to use numbers in your 
+implementation. 
+Restriction on primary servers: For reliability, the service maintains the following. The primary 
+returned in a view must always be either the primary or the backup of the previous view. This 
+excludes the initialization, when the service accepts any server as primary when it starts.  
+The backup in a view can be any server (other than the primary), or can be missing if no server 
+is available (represented by an empty string, ""). 
+Interactions with other system components 
+You can assume that the monitoring service will always be up and running without any 
+involvement from you. Each Key/Value client and server has a client of the monitoring service, 
+through which the communication is handled. 
+Each key/value server should send a Ping RPC once per PingInterval to the monitoring service. 
+This is done through the following loop and in the tick() method of kvservice/server.go, which is 
+called regularly as follows. This Ping RPC informs the monitoring service that the key/value 
+server is still alive, and helps the key/value server decide if it needs to forward its data to a new 
+detected backup server if any. 
+go func() { 
+for server.dead == false { 
+server.tick() 
+time.Sleep(sysmonitor.PingInterval) 
+} 
+server.done.Done() 
+}() 
+// ping the viewserver periodically. 
+func (server *KVServer) tick() { 
+view, err := server.monitorClnt.Ping(server.view.Viewnum) 
+// Your code here. 
+} 
+Note: You will not need to consider the view number in your implementation. 
+Each key/value client also sends an RPC to the service to get the view as needed. This should 
+not be done regularly. Clients can all updateView() 
+// You can use this method to update the client's view when needed during 
+get and put operations. 
+func (client *KVClient) updateView() { 
+view, _ := client.monitorClnt.Get() 
+client.view = view 
+} 
+The Key/Value Service 
+The key/value service should allow replacement of failed servers, e.g., - If the primary fails, the monitor service will promote the backup (if any) to be primary. In 
+this case, the new primary should have the needed information to continue processing 
+clients’ requests normally. - In case of backup failure (or backup promotion to be primary), the monitor service could 
+make another available server to be the backup. When a new backup server is chosen, 
+the primary should send all the needed information to the new backup, and then forward 
+the incoming requests to the backup to ensure that the backup's key/value database is 
+consistent with the primary. 
+The key/value service should operate correctly as long as there has never been a time at which 
+no server was alive. It should also operate correctly with partitions or temporary network 
+failures, e.g., there could be a scenario where a primary server cannot contact the monitoring 
+service, but it can contact the backup server.  
+It is ok if the service works only with just one server, but your implementation should be able to 
+incorporate a recovered or idle server (as backup), so that it can then tolerate another server 
+failure. 
+Specifications: - 
+Client’s Get(),Put(), and PutHash(): The client’s methods Get(),Put(), and PutHash() 
+should only return when they have completed the operation, i.e., Put() and PutHash() 
+should keep trying until the key/value database is updated, and Get() should keep trying 
+until it has retrieved the current value for the key (if any).  - - - - - 
+No Disk Storage: The key/value servers keep the data in memory, not on disk. If a 
+failed key/value server is restarted after failure, it won’t have a copy of the replicated 
+data (i.e. the keys and values). This means that if there's no backup, and the primary 
+fails, and then restarts, the implementation will not allow it to be primary again, and 
+clients’ requests will not be answered. 
+Communication: Communication between clients and servers and between primary 
+and backup servers must be done through RPC (no other method is allowed, e.g., 
+exchanging data via files and inter-process communication mechanisms is not allowed). 
+You will likely need to add customized RPC mechanisms to handle the interaction 
+between the primary and backup key/value servers. 
+Filtering Duplicate Requests: All operations should provide at-most-once semantics. 
+You can add any additional data to the clients’ requests to avoid executing any request 
+more than once. The server must filter out the duplicate RPCs generated by the clients. 
+For simplicity, you can assume that each key/value client has only one outstanding Put 
+or Get. This means that any client will not send another put or get until the previous call 
+from that client returns (however, there can be multiple clients concurrently sending 
+requests to the server) 
+Contacting the monitoring service:  - - 
+To avoid adding overhead on the monitor service, a Key/Value server should not 
+talk to the monitor service for every Put/Get it receives. Instead, servers Ping the 
+service periodically (in kvservice/server.go's tick()) to learn about new views, as 
+shown earlier. 
+A Key/Value client should not as well request a view update, unless a Get or Put 
+fail, or when they are handling the first operation when the view is empty. In this 
+case, it can request to update its view. 
+Primary/Backup Replication: - 
+Trivially, the backup (if any) needs to see every update to the key/value 
+database. This means that the primary needs to initialize it with the complete 
+key/value database and then forward later client Puts. - To protect against network errors and edge cases, the primary as well should 
+send Gets as well as Puts to the backup (if there is one), and must wait for the 
+backup to reply before responding to the client. This will help protect against 
+split-brain problems, e.g., when a primary cannot reach the monitoring service, 
+and its backup was chosen to be primary in a more recent view by the monitoring 
+service, then sending the get operation to the backup will help the old primary 
+know that it is not the primary anymore. 
+Suggested development flow: 
+1. Start by updating the tick() function in kvservice/server.go to process the view obtained 
+from the Ping function. Once a server determines the current view, it can take note 
+whether it is the primary, backup, or neither. If it is the primary, it can handle the client’s 
+requests. 
+In the event that a primary server detects a new backup, it should forward its data to the 
+new backup. The synchronization with the backup can be developed at a later stage. 
+2. Implement Put and Get handlers in kvservice/server.go, storing keys and values in a 
+map[string]string. For PutHash, compute the new value for a key using the hash function 
+from common.go. The argument for the hash function should consist of the 
+concatenation of the previous value for that key and the Value supplied by the client. 
+Convert the result of the hash function, for use as the new value for the key, using 
+strconv.Itoa(int(h)). If a key does not exist, PutHash can handle it in any way; one option 
+might be to treat the previous value as blank (i.e., ""). Apart from the actual update to the 
+key/value database, the code can handle PutHash() and Put() in the same manner (e.g., 
+using PutArgs for both and sending the RPC through PutAux()). 
+3. Modify the server Put handler so that the primary forwards updates to the backup. When 
+a server becomes the backup in a new view, the primary should send it the complete 
+key/value database. 
+4. Update client.go so that clients continue retrying until they receive a response. Ensure 
+that PutArgs and GetArgs (see common.go) include enough information for the 
+key/value service to filter duplicates. Modify the key/value service to handle duplicates 
+correctly. Note that the state to filter duplicates must be replicated along with the 
+key/value state. 
+5. Adjust client.go so that clients switch from a failed primary. If the current primary does 
+not respond or does not recognize itself as the primary, have the client consult the 
+monitoring service via the provided updateView() function and try again. Introduce a 
+sleep for sysmonitor.PingInterval between retries to prevent excessive CPU usage. 
+During the process, you'll likely need to create new RPCs to forward client requests from 
+primary to backup, as the backup should reject a direct client request but should accept a 
+forwarded request from the primary. Also, you'll likely need to create new RPCs to handle the 
+transfer of the complete key/value database from the primary to a new backup. Assume that you 
+can send the whole database in one RPC, e.g., include a map[string]string in the RPC 
+arguments).  
+For random number generation, you may use nrand() in common.go for simplicity. 
+Developing and testing your code: - - - - 
+The current version of the code does not work on Windows-based environments. You 
+may use a Linux-based environment, e.g., Ubuntu. You can use a virtual machine to 
+develop your code.  
+You will need to add .mod and .work files as needed.  
+To run the tests, you can use the command go test inside the kvservice package. 
+The submission form will be posted on the MS teams of the course. You will only submit 
+server.go, client.go and common.go from the kvserver package. 
