@@ -20,7 +20,7 @@ type PutArgs struct {
 	DoHash bool // For PutHash
 	// Add your definitions here.
 	ClientId string
-	ReqId int64
+	ReqId    int64
 	// Field names should start with capital letters for RPC to work.
 }
 
@@ -33,9 +33,8 @@ type GetArgs struct {
 	Key string
 	// Add your definitions here.
 	ClientId string
-	ReqId int64
+	ReqId    int64
 }
-
 
 type GetReply struct {
 	Err   Err
@@ -43,48 +42,46 @@ type GetReply struct {
 }
 
 // Add your RPC definitions here.
-//======================================
+// ======================================
 // from primary -> backup
 type SendPutArgs struct {
-	Key    string
-	Value  string
-	DoHash bool 
-	ClientId string
-	ReqId int64
-	CompValue string 
+	Key       string
+	Value     string
+	DoHash    bool
+	ClientId  string
+	ReqId     int64
+	CompValue string
 	PrevValue string
 }
 
 type SendPutReply struct {
-	Err Err
+	Err           Err
 	PreviousValue string
 }
 
 type SendGetArgs struct {
-	Key string
+	Key      string
 	ClientId string
-	ReqId int64
+	ReqId    int64
 }
-
 
 type SendGetReply struct {
-	Err Err
+	Err   Err
 	Value string
+
 }
 
-
 type StoredReply struct {
-	ReqId int64
-	Value string    		// get
-	PreviousValue string   // putHash
-	Err Err
+	ReqId        int64
+	Value        string // get
+	PreviousValue string // putHash
+	Err           Err
 }
 
 // sync new backupp
 type SyncDBArgs struct {
-	DB map[string]string
+	DB         map[string]string
 	ClientReqs map[string]StoredReply
-
 }
 
 type SyncDBReply struct {

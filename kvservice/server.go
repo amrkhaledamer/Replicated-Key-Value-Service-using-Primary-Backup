@@ -37,103 +37,145 @@ type KVServer struct {
 	// Add your declarations here.
 	db         map[string]string
 	mu         sync.Mutex
+	opMu       sync.Mutex
 	ClientReqs map[string]StoredReply
 }
 
 func (server *KVServer) Put(args *PutArgs, reply *PutReply) error {
 	// Your code here.
-	server.mu.Lock()
-	defer server.mu.Unlock()
+	server.opMu.Lock()
+	defer server.opMu.Unlock()
 
-	//check if server primary to handle request
+	for {
+		server.mu.Lock()
+
+		// check if server primary to handle request
+		if server.id != server.view.Primary {
+			server.mu.Unlock()
+			reply.Err = ErrWrongServer
+			return nil
+		}
+
+		// handle duplicate request
+		result := server.ClientReqs[args.ClientId]
+		if result.ReqId == args.ReqId { // duplicate
+			server.mu.Unlock()
+			reply.Err = result.Err
+			reply.PreviousValue = result.PreviousValue
+			return nil
+		}
+
+		var cValue string
+		var pValue string
+		if args.DoHash {
+			pValue = server.db[args.Key]
+			hash_output := hash(pValue + args.Value)
+			cValue = strconv.Itoa(int(hash_output))
+		} else {
+			cValue = args.Value
+		}
+
+		backup := server.view.Backup
+		if backup == "" {
+			server.db[args.Key] = cValue
+			reply.PreviousValue = pValue
+			reply.Err = OK
+			server.ClientReqs[args.ClientId] = StoredReply{
+				ReqId:         args.ReqId,
+				PreviousValue: reply.PreviousValue,
+				Err:           reply.Err,
+			}
+			server.mu.Unlock()
+			return nil
+		}
+		server.mu.Unlock()
+
+		ptb_args := &SendPutArgs{
+			Key:       args.Key,
+			Value:     args.Value,
+			DoHash:    args.DoHash,
+			ClientId:  args.ClientId,
+			ReqId:     args.ReqId,
+			CompValue: cValue,
+			PrevValue: pValue,
+		}
+		ptb_reply := &SendPutReply{}
+		ok := call(backup, "KVServer.SendPut", ptb_args, ptb_reply)
+		if !ok || ptb_reply.Err != OK {
+			time.Sleep(sysmonitor.PingInterval)
+			continue
+		}
+
+		server.mu.Lock()
+		if server.id != server.view.Primary || server.view.Backup != backup {
+			server.mu.Unlock()
+			reply.Err = ErrWrongServer
+			return nil
+		}
+
+		// update locally after backup
+		server.db[args.Key] = cValue
+		reply.PreviousValue = pValue
+		reply.Err = OK
+
+		// store in ClientReqs map for duplicate request handling
+		server.ClientReqs[args.ClientId] = StoredReply{
+			ReqId:         args.ReqId,
+			PreviousValue: reply.PreviousValue,
+			Err:           reply.Err,
+		}
+		server.mu.Unlock()
+		return nil
+	}
+}
+
+func (server *KVServer) Get(args *GetArgs, reply *GetReply) error {
+	// Your code here.
+	server.opMu.Lock()
+	defer server.opMu.Unlock()
+
+	server.mu.Lock()
+
+	// check if server primary to handle client request
 	if server.id != server.view.Primary {
+		server.mu.Unlock()
 		reply.Err = ErrWrongServer
 		return nil
 	}
 
 	// handle duplicate request
 	result := server.ClientReqs[args.ClientId]
-	if result.ReqId == args.ReqId { //duplicate
-		reply.Err = result.Err
-		reply.PreviousValue = result.PreviousValue
-		return nil
-	}
-
-	//compute result then forward ->> backup
-	var cValue string
-	var pValue string
-	if args.DoHash {
-		pValue = server.db[args.Key]
-		hash_output := hash(pValue + args.Value)
-		cValue = strconv.Itoa(int(hash_output))
-	} else {
-		cValue = args.Value
-	}
-
-	if server.view.Backup != "" {
-		ptb_args := &SendPutArgs{
-			Key:           args.Key,
-			Value:         args.Value,
-			DoHash:        args.DoHash,
-			ClientId:      args.ClientId,
-			ReqId:         args.ReqId,
-			CompValue: 	cValue,
-			PrevValue: 	pValue,
-		}
-		ptb_reply := &SendPutReply{}
-		ok := call(server.view.Backup, "KVServer.SendPut", ptb_args, ptb_reply)
-		if !ok || ptb_reply.Err != OK {
-			reply.Err = ErrWrongServer
-			return nil
-		}
-	}
-
-	//update locally after backup 
-	server.db[args.Key] = cValue
-	reply.PreviousValue = pValue
-	reply.Err = OK
-
-	// storei in CLientReqs map for duplicate request handling
-	server.ClientReqs[args.ClientId] = StoredReply{
-		ReqId:         args.ReqId,
-		PreviousValue: reply.PreviousValue,
-		Err:           reply.Err,
-}
-	return nil
-}
-
-func (server *KVServer) Get(args *GetArgs, reply *GetReply) error {
-	// Your code here.
-	server.mu.Lock()
-	defer server.mu.Unlock()
-
-	//check if server primary to handle client request
-	if server.id != server.view.Primary {
-		reply.Err = ErrWrongServer
-		return nil
-	}
-
-	//handle duplicate request
-	result := server.ClientReqs[args.ClientId]
-	if result.ReqId == args.ReqId { //duplicate
+	if result.ReqId == args.ReqId { // duplicate
+		server.mu.Unlock()
 		reply.Err = result.Err
 		reply.Value = result.Value
 		return nil
 	}
 
-	//check backup first
-	if server.view.Backup != "" {
+	backup := server.view.Backup
+	server.mu.Unlock()
+
+	// check backup first
+	if backup != "" {
 		ptb_args := &SendGetArgs{Key: args.Key, ClientId: args.ClientId, ReqId: args.ReqId}
 		ptb_reply := &SendGetReply{}
 
-		ok := call(server.view.Backup, "KVServer.SendGet", ptb_args, ptb_reply)
+		ok := call(backup, "KVServer.SendGet", ptb_args, ptb_reply)
 		if !ok || ptb_reply.Err == ErrWrongServer {
 			reply.Err = ErrWrongServer
 			return nil
 		}
 	}
 
-	//get value locally
+	server.mu.Lock()
+	defer server.mu.Unlock()
+
+	if server.id != server.view.Primary || server.view.Backup != backup {
+		reply.Err = ErrWrongServer
+		return nil
+	}
+
+	// get value locally
 	value, x := server.db[args.Key]
 	if !x {
 		reply.Err = ErrNoKey
@@ -147,7 +189,7 @@ func (server *KVServer) Get(args *GetArgs, reply *GetReply) error {
 	return nil
 }
 
-//rpc handlers (primary->backup) ===========================================================
+// rpc handlers (primary->backup) ===========================================================
 func (server *KVServer) SendPut(args *SendPutArgs, reply *SendPutReply) error {
 	server.mu.Lock()
 	defer server.mu.Unlock()

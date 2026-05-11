@@ -78,9 +78,9 @@ func (client *KVClient) Get(key string) string {
 
 	// Your code here.
 	args := &GetArgs{
-		Key: key,
+		Key:      key,
 		ClientId: client.id,
-		ReqId: nrand(),
+		ReqId:    nrand(),
 	}
 
 	reply := &GetReply{}
@@ -96,7 +96,7 @@ func (client *KVClient) Get(key string) string {
 
 		//3 cases
 
-		if !ok{
+		if !ok {
 			client.updateView()
 			time.Sleep(sysmonitor.PingInterval)
 			continue
@@ -114,7 +114,7 @@ func (client *KVClient) Get(key string) string {
 
 		if reply.Err == ErrNoKey {
 			return ""
-		}	
+		}
 	}
 }
 
@@ -126,11 +126,11 @@ func (client *KVClient) PutAux(key string, value string, dohash bool) string {
 	// Your code here.
 
 	args := &PutArgs{
-		Key: key,
-		Value: value,
-		DoHash: dohash,
+		Key:      key,
+		Value:    value,
+		DoHash:   dohash,
 		ClientId: client.id,
-		ReqId: nrand(),
+		ReqId:    nrand(),
 	}
 
 	reply := &PutReply{}
